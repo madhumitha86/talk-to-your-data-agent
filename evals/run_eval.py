@@ -24,8 +24,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from agent import DataAgent, SQLiteDatabase
-from agent.agent import DEFAULT_MODEL
+from agent import SQLiteDatabase, create_agent, get_provider, model_name
 
 HERE = Path(__file__).resolve().parent
 DB_PATH = HERE.parent / "data" / "chinook.db"
@@ -82,10 +81,13 @@ def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=None, help="Only run the first N questions.")
-    parser.add_argument("--model", default=None, help="Override CLAUDE_MODEL.")
+    parser.add_argument("--model", default=None, help="Override the model (CLAUDE_MODEL or GEMINI_MODEL).")
+    parser.add_argument("--provider", choices=["anthropic", "gemini"], default=None,
+                        help="Override LLM_PROVIDER.")
     parser.add_argument("--dry-run", action="store_true", help="Use the gold SQL as the prediction (no API calls).")
     args = parser.parse_args()
 
+    provider = args.provider or get_provider()
     db = SQLiteDatabase(DB_PATH)
     questions = [json.loads(line) for line in (HERE / "questions.jsonl").read_text().splitlines() if line.strip()]
     questions = questions[: args.limit] if args.limit else questions
@@ -101,7 +103,7 @@ def main() -> None:
                 pred_sql = q["gold_sql"]
                 pred = db.run_query(pred_sql).df
             else:
-                agent = DataAgent(db, model=args.model)
+                agent = create_agent(db, provider=provider, model=args.model)
                 result = agent.ask(q["question"])
                 total_in += result.input_tokens
                 total_out += result.output_tokens
@@ -134,7 +136,8 @@ def main() -> None:
     out_dir.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     summary = {
-        "model": "dry-run" if args.dry_run else (args.model or os.getenv("CLAUDE_MODEL", DEFAULT_MODEL)),
+        "provider": provider,
+        "model": "dry-run" if args.dry_run else (args.model or model_name(provider)),
         "accuracy": n_correct / len(rows),
         "by_difficulty": {k: dict(v) for k, v in by_level.items()},
         "results": rows,

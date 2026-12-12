@@ -4,13 +4,13 @@ import sys
 
 from dotenv import load_dotenv
 
-from agent import DataAgent, get_database
+from agent import create_agent, get_database
 
 
 def main() -> None:
     load_dotenv()
     question = " ".join(sys.argv[1:]) or input("Your question: ")
-    agent = DataAgent(get_database())
+    agent = create_agent(get_database())
 
     def on_step(kind: str, data: dict) -> None:
         if kind == "tool_call" and data["name"] == "run_sql":

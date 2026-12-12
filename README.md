@@ -14,7 +14,8 @@ Most people in a business can't write SQL, so simple questions ("Which countries
 ## What it does
 
 - **Plain-English questions → SQL → answer.** Works on any SQLite file; switch one setting to use BigQuery.
-- **Agentic, not one-shot.** Claude chooses its own steps: inspect a table, run a query, read the error, try again, then chart the result.
+- **Two model providers.** Runs on Claude (Anthropic) or Gemini (Google): switch with one setting, `LLM_PROVIDER`. The same tools, prompt and eval work with both, so the two can be compared on the same test set.
+- **Agentic, not one-shot.** The model chooses its own steps: inspect a table, run a query, read the error, try again, then chart the result.
 - **Shows its work.** Every answer has an expander with each SQL query, its purpose and the result table, so a human can verify it.
 - **Safe by design.** The database is opened read-only, and every query is checked to be a single `SELECT` before it runs. On BigQuery a bytes-billed cap limits cost.
 - **Follow-up questions.** The conversation keeps context ("now split that by year").
@@ -26,7 +27,7 @@ Most people in a business can't write SQL, so simple questions ("Which countries
 flowchart LR
     U[User question] --> A[Streamlit chat UI]
     A --> L{Agent loop}
-    L -->|schema + question| C[Claude API<br/>tool calling]
+    L -->|schema + question| C[Claude or Gemini API<br/>tool calling]
     C -->|tool call| T[Tools]
     T --> D1[describe_table]
     T --> D2[run_sql<br/>read-only + validated]
@@ -37,18 +38,20 @@ flowchart LR
     A --> V[Answer + Plotly chart + SQL shown]
 ```
 
-**How the loop works** (`agent/agent.py`):
+**How the loop works** (`agent/agent.py` for Claude, `agent/gemini_agent.py` for Gemini):
 
 1. The system prompt contains the database schema (tables, columns, row counts, foreign keys).
-2. Claude replies either with a tool call or with the final answer.
-3. Tool calls run locally (`agent/tools.py`). Errors such as a misspelled column go back to Claude as tool results, so it can correct itself.
-4. The loop ends when Claude answers, or after 12 steps.
+2. The model replies either with a tool call or with the final answer.
+3. Tool calls run locally (`agent/tools.py`). Errors such as a misspelled column go back to the model as tool results, so it can correct itself.
+4. The loop ends when the model answers, or after 12 steps.
 
 | File | What it does |
 |---|---|
 | `app.py` | Streamlit chat interface |
 | `ask.py` | Ask one question from the terminal |
-| `agent/agent.py` | The agent loop (Anthropic Messages API, tool use) |
+| `agent/agent.py` | The agent loop for Claude (Anthropic Messages API, tool use) |
+| `agent/gemini_agent.py` | The same loop for Gemini (Google Gen AI SDK, function calling) |
+| `agent/providers.py` | Picks Claude or Gemini from `LLM_PROVIDER` |
 | `agent/tools.py` | Tool definitions and their implementations |
 | `agent/db.py` | SQLite and BigQuery backends, SQL safety checks |
 | `agent/charts.py` | Turns the agent's chart request into a Plotly chart |
@@ -58,7 +61,7 @@ flowchart LR
 
 ## Tech stack
 
-Python · Claude API (`claude-opus-5-5`, tool use, adaptive thinking) · SQLite / BigQuery · pandas · Plotly · Streamlit · pytest
+Python · Claude API (`claude-opus-5-5`, tool use, adaptive thinking) · Gemini API (`gemini-3.8-flash`, function calling) · SQLite / BigQuery · pandas · Plotly · Streamlit · pytest
 
 ## Dataset
 
@@ -66,7 +69,10 @@ Python · Claude API (`claude-opus-5-5`, tool use, adaptive thinking) · SQLite 
 
 ## Run it locally
 
-You need Python 3.10 or newer and an Anthropic API key from [console.anthropic.com](https://console.anthropic.com).
+You need Python 3.10 or newer and one API key:
+
+- **Claude:** an Anthropic API key from [console.anthropic.com](https://console.anthropic.com) (paid, a few dollars of credit is plenty).
+- **Gemini:** a free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey). Then set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY=...` in `.env`.
 
 ```bash
 git clone https://github.com/madhumitha86/talk-to-your-data-agent.git
@@ -87,6 +93,7 @@ Or from the terminal: `python ask.py "Which 5 artists earned the most revenue?"`
 ```bash
 python -m evals.run_eval              # full run (uses your API key)
 python -m evals.run_eval --limit 5    # quick check
+python -m evals.run_eval --provider gemini   # run it on Gemini instead
 python -m evals.run_eval --dry-run    # test the harness itself, no API calls
 ```
 
@@ -97,7 +104,7 @@ python -m evals.run_eval --dry-run    # test the harness itself, no API calls
 | Hard | multi-hop joins, subqueries, window functions, percentages | _x/10_ |
 | **Total** | | **_x/30_** |
 
-_Fill this in with your own run, and write one or two sentences about the failures you saw and what you changed._
+_Fill this in with your own run, say which model the numbers are for (or add a column per model to compare Claude and Gemini), and write one or two sentences about the failures you saw and what you changed._
 
 ## Switch to BigQuery
 
@@ -124,7 +131,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests use a fake Claude client, so they run without an API key: SQL safety rules, the read-only connection, each tool, the eval comparison and the agent loop.
+The tests use fake Claude and Gemini clients, so they run without an API key: SQL safety rules, the read-only connection, each tool, the eval comparison, both agent loops and the provider switch.
 
 ## What I'd do next
 

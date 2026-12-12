@@ -11,12 +11,14 @@ import time
 import streamlit as st
 from dotenv import load_dotenv
 
-from agent import DataAgent, get_database
+from agent import create_agent, get_database, get_provider, has_api_key, model_name
+from agent.providers import API_KEY_VARS
 from agent.charts import build_figure
 
 load_dotenv()
 # On Streamlit Cloud, settings come from the app's Secrets instead of a .env file.
-for key in ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "CLAUDE_EFFORT", "DB_BACKEND", "BQ_DATASET", "BQ_PROJECT"):
+for key in ("LLM_PROVIDER", "ANTHROPIC_API_KEY", "CLAUDE_MODEL", "CLAUDE_EFFORT", "GEMINI_API_KEY", "GEMINI_MODEL",
+            "GEMINI_EFFORT", "DB_BACKEND", "BQ_DATASET", "BQ_PROJECT"):
     try:
         if key in st.secrets and not os.getenv(key):
             os.environ[key] = str(st.secrets[key])
@@ -39,9 +41,9 @@ def load_db():
     return get_database()
 
 
-def get_agent() -> DataAgent:
+def get_agent():
     if "agent" not in st.session_state:
-        st.session_state.agent = DataAgent(load_db())
+        st.session_state.agent = create_agent(load_db())
     return st.session_state.agent
 
 
@@ -70,14 +72,15 @@ with st.sidebar:
     st.caption(f"Database: **{db.name}** ({db.dialect})")
     with st.expander("Tables"):
         st.write(", ".join(db.list_tables()))
-    st.caption(f"Model: `{os.getenv('CLAUDE_MODEL', 'claude-opus-5-5')}`")
+    st.caption(f"Model: `{model_name()}` ({get_provider()})")
     if st.button("New conversation", width="stretch"):
         st.session_state.pop("agent", None)
         st.session_state.history = []
         st.rerun()
 
-if not os.getenv("ANTHROPIC_API_KEY"):
-    st.warning("Add your ANTHROPIC_API_KEY to a .env file (or to Streamlit secrets) to start.")
+if not has_api_key():
+    key_name = API_KEY_VARS[get_provider()]
+    st.warning(f"Add your {key_name} to a .env file (or to Streamlit secrets) to start.")
     st.stop()
 
 st.title("Ask a question about the music store data")

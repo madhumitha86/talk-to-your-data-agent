@@ -119,3 +119,100 @@ def test_agent_loop_runs_tools_then_answers():
     sent = fake.calls[1]["messages"][-1]
     assert sent["role"] == "user" and sent["content"][0]["tool_use_id"] == "t1"
     assert fake.calls[0]["model"] == "claude-opus-5-5"
+
+
+# ---------- Gemini provider with a fake client ----------
+from google.genai import types as gtypes  # noqa: E402
+
+from agent import create_agent, get_provider, has_api_key, model_name  # noqa: E402
+from agent.gemini_agent import GeminiDataAgent, gemini_tools  # noqa: E402
+
+
+class FakeGemini:
+    """Replays scripted Gemini responses so the Gemini loop can be tested without an API key."""
+
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.calls = []
+        self.models = SimpleNamespace(generate_content=self._generate)
+
+    def _generate(self, *, model, contents, config):
+        self.calls.append({"model": model, "contents": list(contents), "config": config})
+        return next(self.responses)
+
+
+def _gemini_resp(parts, finish="STOP"):
+    return gtypes.GenerateContentResponse(
+        candidates=[gtypes.Candidate(content=gtypes.Content(role="model", parts=parts), finish_reason=finish)],
+        usage_metadata=gtypes.GenerateContentResponseUsageMetadata(
+            prompt_token_count=10, candidates_token_count=5, thoughts_token_count=2
+        ),
+    )
+
+
+def _call(name, args, call_id):
+    return gtypes.Part(function_call=gtypes.FunctionCall(id=call_id, name=name, args=args))
+
+
+def test_gemini_tools_match_claude_tools():
+    decls = gemini_tools()[0].function_declarations
+    assert [d.name for d in decls] == ["describe_table", "run_sql", "create_chart"]
+    assert "additionalProperties" not in decls[1].parameters_json_schema
+    assert decls[1].parameters_json_schema["required"] == ["sql", "purpose"]
+
+
+def test_gemini_loop_runs_tools_then_answers():
+    fake = FakeGemini([
+        _gemini_resp([_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM Customer", "purpose": "count"}, "c1")]),
+        _gemini_resp([gtypes.Part(text="thinking...", thought=True), gtypes.Part(text="There are 59 customers.")]),
+    ])
+    agent = GeminiDataAgent(DB, client=fake, model="gemini-test")
+    result = agent.ask("How many customers are there?")
+    assert result.answer == "There are 59 customers."  # thought text is left out
+    assert result.final_query.df.iloc[0, 0] == 59
+    assert result.turns == 2 and result.input_tokens == 20 and result.output_tokens == 14
+    sent = fake.calls[1]["contents"]
+    assert [c.role for c in sent] == ["user", "model", "user"]
+    reply = sent[-1].parts[0].function_response
+    assert reply.id == "c1" and reply.name == "run_sql" and '"query_id": "q1"' in reply.response["output"]
+    assert fake.calls[0]["model"] == "gemini-test"
+    assert fake.calls[0]["config"].automatic_function_calling.disable is True
+
+
+def test_gemini_reports_tool_errors_and_charts():
+    fake = FakeGemini([
+        _gemini_resp([_call("run_sql", {"sql": "SELECT nope FROM Customer", "purpose": "bad"}, "c1")]),
+        _gemini_resp([
+            _call("run_sql", {"sql": "SELECT BillingCountry AS country, SUM(Total) AS revenue FROM Invoice "
+                                     "GROUP BY 1 ORDER BY 2 DESC LIMIT 5", "purpose": "top countries"}, "c2"),
+        ]),
+        _gemini_resp([_call("create_chart", {"query_id": "q2", "chart_type": "bar", "x": "country", "y": "revenue",
+                                             "color": "", "title": "USA leads revenue"}, "c3")]),
+        _gemini_resp([gtypes.Part(text="The USA brings in the most revenue.")]),
+    ])
+    steps = []
+    result = GeminiDataAgent(DB, client=fake).ask("Top countries?", on_step=lambda k, d: steps.append(k))
+    first_reply = fake.calls[1]["contents"][-1].parts[0].function_response
+    assert "error" in first_reply.response and "no such column" in first_reply.response["error"]
+    assert result.final_query.query_id == "q2" and len(result.charts) == 1
+    assert steps.count("tool_call") == 3
+
+
+def test_gemini_blocked_response():
+    fake = FakeGemini([_gemini_resp([gtypes.Part(text="")], finish="SAFETY")])
+    result = GeminiDataAgent(DB, client=fake).ask("something unsafe")
+    assert result.answer.startswith("Sorry") and result.stop_reason == "SAFETY"
+
+
+def test_provider_switch(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    assert get_provider() == "gemini" and has_api_key() and model_name() == "gemini-3.8-flash"
+    assert isinstance(create_agent(DB), GeminiDataAgent)
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    assert isinstance(create_agent(DB), DataAgent)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    with pytest.raises(ValueError):
+        get_provider()
