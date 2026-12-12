@@ -1,8 +1,10 @@
 # 📊 Talk to Your Data: an AI agent that answers business questions with SQL
 
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://talk-to-your-data-agent-7ifulbf69hffmdpnyruqmu.streamlit.app)
+
 Ask a question in plain English. The agent reads the database schema, writes SQL, runs it, checks the result, fixes its own mistakes, and answers with a short summary and a chart.
 
-> **Live demo:** _add your Streamlit Cloud link here_
+> **Live demo:** [talk-to-your-data-agent-7ifulbf69hffmdpnyruqmu.streamlit.app](https://talk-to-your-data-agent-7ifulbf69hffmdpnyruqmu.streamlit.app)
 > **Accuracy:** _XX% execution accuracy on a 30-question test set (see [Evaluation](#evaluation))_
 
 ![Demo](docs/demo.gif) <!-- Record a 20-second GIF of the app and save it as docs/demo.gif -->
