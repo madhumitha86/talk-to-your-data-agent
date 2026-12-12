@@ -1,0 +1,7 @@
+anthropic>=2.20.0
+streamlit>=1.50
+pandas>=2.2
+plotly>=5.24
+python-dotenv>=1.0
+# Optional: only needed if you switch DB_BACKEND to bigquery
+# google-cloud-bigquery[pandas]>=3.25
