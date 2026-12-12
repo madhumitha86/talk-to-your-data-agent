@@ -24,7 +24,7 @@ Open a terminal in the project folder (in VS Code: Terminal → New Terminal).
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
-pytest                           # should say "21 passed"
+pytest                           # should say "27 passed"
 cp .env.example .env             # Windows: copy .env.example .env
 ```
 

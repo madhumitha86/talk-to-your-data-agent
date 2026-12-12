@@ -15,6 +15,7 @@ Most people in a business can't write SQL, so simple questions ("Which countries
 
 - **Plain-English questions → SQL → answer.** Works on any SQLite file; switch one setting to use BigQuery.
 - **Two model providers.** Runs on Claude (Anthropic) or Gemini (Google): switch with one setting, `LLM_PROVIDER`. The same tools, prompt and eval work with both, so the two can be compared on the same test set.
+- **Resilient.** If Gemini answers "high demand" (503) or hits a rate limit (429), the agent retries with exponential backoff, then falls back to a lighter model (`GEMINI_FALLBACK_MODEL`, default `gemini-3.5-flash-lite`). The app shows a plain-English message instead of a stack trace.
 - **Agentic, not one-shot.** The model chooses its own steps: inspect a table, run a query, read the error, try again, then chart the result.
 - **Shows its work.** Every answer has an expander with each SQL query, its purpose and the result table, so a human can verify it.
 - **Safe by design.** The database is opened read-only, and every query is checked to be a single `SELECT` before it runs. On BigQuery a bytes-billed cap limits cost.
@@ -131,7 +132,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests use fake Claude and Gemini clients, so they run without an API key: SQL safety rules, the read-only connection, each tool, the eval comparison, both agent loops and the provider switch.
+The tests use fake Claude and Gemini clients, so they run without an API key: SQL safety rules, the read-only connection, each tool, the eval comparison, both agent loops, the provider switch, and Gemini's retries and fallback.
 
 ## What I'd do next
 

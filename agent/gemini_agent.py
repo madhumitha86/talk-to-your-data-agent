@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import copy
 import os
+import random
+import time
 from typing import Callable
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 from .agent import AgentResult
 from .db import Database
@@ -19,6 +21,10 @@ from .prompts import SYSTEM_PROMPT
 from .tools import TOOLS, ToolExecutor
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+# Lighter model to try when the main one stays busy. Set GEMINI_FALLBACK_MODEL=none to turn it off.
+DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+# Errors worth retrying: rate limit (429) and temporary server trouble (500, 503 "high demand", 504).
+RETRYABLE_CODES = {429, 500, 502, 503, 504}
 # CLAUDE_EFFORT / GEMINI_EFFORT values mapped to Gemini's thinking levels.
 THINKING_LEVELS = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
 # Finish reasons that mean Gemini stopped without a usable answer.
@@ -47,10 +53,19 @@ class GeminiDataAgent:
         model: str | None = None,
         effort: str | None = None,
         max_turns: int = 12,
+        fallback_model: str | None = None,
+        max_attempts: int | None = None,
+        base_delay: float = 2.0,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.db = db
         self.client = client or genai.Client()  # reads GEMINI_API_KEY (or GOOGLE_API_KEY)
         self.model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+        fallback = fallback_model if fallback_model is not None else os.getenv("GEMINI_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL)
+        self.fallback_model = None if fallback.strip().lower() in ("", "none", self.model) else fallback.strip()
+        self.max_attempts = max_attempts or int(os.getenv("GEMINI_MAX_ATTEMPTS", "3"))
+        self.base_delay = base_delay
+        self.sleep = sleep
         self.effort = (effort or os.getenv("GEMINI_EFFORT") or os.getenv("CLAUDE_EFFORT") or "medium").lower()
         self.max_turns = max_turns
         self.config = types.GenerateContentConfig(
@@ -71,13 +86,16 @@ class GeminiDataAgent:
     def ask(self, question: str, on_step: Callable[[str, dict], None] | None = None) -> AgentResult:
         """Answer one question. `on_step(kind, data)` is called as the agent works, for live UI updates."""
         executor = ToolExecutor(self.db)
-        result = AgentResult(answer="")
+        result = AgentResult(answer="", model=self.model)
         self.contents.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
 
         for turn in range(1, self.max_turns + 1):
-            response = self.client.models.generate_content(
-                model=self.model, contents=self.contents, config=self.config
-            )
+            try:
+                response = self._generate(result, on_step)
+            except Exception:
+                # Drop this unanswered question so the next one starts from a valid conversation.
+                self._rewind_to_last_answer()
+                raise
             result.turns = turn
             usage = response.usage_metadata
             if usage:
@@ -127,6 +145,42 @@ class GeminiDataAgent:
         result.queries = executor.queries
         result.charts = executor.charts
         return result
+
+    def _generate(self, result: AgentResult, on_step: Callable[[str, dict], None] | None):
+        """Call Gemini, retrying busy and rate-limit errors with exponential backoff.
+
+        If the main model is still busy after max_attempts, try the fallback model, and keep
+        using it for the rest of this question so one answer comes from one model.
+        """
+        models = [result.model]
+        if self.fallback_model and self.fallback_model != result.model:
+            models.append(self.fallback_model)
+        last_error: Exception | None = None
+        for model in models:
+            if model != result.model:
+                if on_step:
+                    on_step("fallback", {"from": result.model, "to": model, "error": str(last_error)})
+                result.model = model
+            for attempt in range(self.max_attempts):
+                try:
+                    return self.client.models.generate_content(model=model, contents=self.contents, config=self.config)
+                except errors.APIError as exc:
+                    if exc.code not in RETRYABLE_CODES:
+                        raise
+                    last_error = exc
+                    if attempt < self.max_attempts - 1:
+                        delay = self.base_delay * 2**attempt + random.uniform(0, self.base_delay / 2)
+                        if on_step:
+                            on_step("retry", {"model": model, "attempt": attempt + 1, "delay": delay, "code": exc.code})
+                        self.sleep(delay)
+        raise last_error  # every attempt on every model failed
+
+    def _rewind_to_last_answer(self) -> None:
+        while self.contents:
+            last = self.contents[-1]
+            self.contents.pop()
+            if last.role == "user" and last.parts and last.parts[0].text is not None:
+                break  # removed the question itself
 
 
 def _finish_name(candidate) -> str:

@@ -50,3 +50,20 @@ def create_agent(db: Database, provider: str | None = None, model: str | None = 
     from .agent import DataAgent
 
     return DataAgent(db, model=model, **kwargs)
+
+
+def friendly_error(exc: Exception) -> str:
+    """A plain-English explanation of an API error, for the app to show instead of a stack trace."""
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    text = str(exc).lower()
+    if code in (503, 529) or "overloaded" in text or "high demand" in text or "unavailable" in text:
+        return ("The AI model is getting a lot of requests right now, and it was still busy after a few "
+                "retries. Please wait a minute and ask again.")
+    if code == 429 or "rate limit" in text or "resource_exhausted" in text or "quota" in text:
+        return ("The API usage limit was reached (on Gemini's free tier this resets every minute and every day). "
+                "Please wait a minute and try again.")
+    if code in (401, 403) or "api key" in text or "api_key" in text or "authentication" in text:
+        return "The API key was not accepted. Check that the key in the app's settings is correct and active."
+    if code in (500, 502, 504):
+        return "The AI service had a temporary problem. Please try again in a moment."
+    return "Something went wrong while answering. Please try again, or rephrase the question."

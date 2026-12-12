@@ -12,13 +12,13 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from agent import create_agent, get_database, get_provider, has_api_key, model_name
-from agent.providers import API_KEY_VARS
+from agent.providers import API_KEY_VARS, friendly_error
 from agent.charts import build_figure
 
 load_dotenv()
 # On Streamlit Cloud, settings come from the app's Secrets instead of a .env file.
 for key in ("LLM_PROVIDER", "ANTHROPIC_API_KEY", "CLAUDE_MODEL", "CLAUDE_EFFORT", "GEMINI_API_KEY", "GEMINI_MODEL",
-            "GEMINI_EFFORT", "DB_BACKEND", "BQ_DATASET", "BQ_PROJECT"):
+            "GEMINI_EFFORT", "GEMINI_FALLBACK_MODEL", "DB_BACKEND", "BQ_DATASET", "BQ_PROJECT"):
     try:
         if key in st.secrets and not os.getenv(key):
             os.environ[key] = str(st.secrets[key])
@@ -52,7 +52,7 @@ def render_result(entry: dict) -> None:
     for chart in entry["charts"]:
         st.plotly_chart(chart, width="stretch")
     if entry["queries"]:
-        with st.expander(f"How I got this ({len(entry['queries'])} queries, {entry['seconds']:.1f}s)"):
+        with st.expander(f"How I got this ({len(entry['queries'])} queries, {entry['seconds']:.1f}s" + (f", {entry['model']})" if entry.get("model") else ")")):
             for q in entry["queries"]:
                 st.caption(f"{q['query_id']}: {q['purpose']}")
                 st.code(q["sql"], language="sql")
@@ -115,6 +115,11 @@ if question:
                 status.update(label=f"Looking at table {data['input']['table_name']}")
             elif kind == "tool_call" and data["name"] == "create_chart":
                 status.update(label="Drawing a chart")
+            elif kind == "retry":
+                status.update(label=f"The model is busy, retrying in {data['delay']:.0f}s (try {data['attempt'] + 1})")
+            elif kind == "fallback":
+                status.update(label=f"Still busy, switching to {data['to']}")
+                status.write(f"ℹ️ {data['from']} was busy, so this answer uses {data['to']}.")
             elif kind == "tool_result" and data["is_error"]:
                 status.write(f"⚠️ {data['output'][:300]} (retrying)")
 
@@ -123,7 +128,9 @@ if question:
             result = get_agent().ask(question, on_step=on_step)
         except Exception as exc:  # show API errors (bad key, rate limit) instead of a stack trace
             status.update(label="Something went wrong", state="error")
-            st.error(f"{type(exc).__name__}: {exc}")
+            st.error(friendly_error(exc))
+            with st.expander("Technical details"):
+                st.code(f"{type(exc).__name__}: {exc}")
             st.stop()
         status.update(label="Done", state="complete")
 
@@ -134,6 +141,7 @@ if question:
             "answer": result.answer,
             "charts": charts,
             "seconds": time.time() - start,
+            "model": result.model,
             "queries": [
                 {"query_id": q.query_id, "purpose": q.purpose, "sql": q.sql, "error": q.error, "df": q.df}
                 for q in result.queries

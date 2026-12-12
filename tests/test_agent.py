@@ -216,3 +216,94 @@ def test_provider_switch(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     with pytest.raises(ValueError):
         get_provider()
+
+
+# ---------- Gemini retries and fallback ----------
+from google.genai import errors as gerrors  # noqa: E402
+
+from agent.providers import friendly_error  # noqa: E402
+
+
+def _busy():
+    return gerrors.ServerError(503, {"error": {"code": 503, "message": "This model is currently experiencing high demand.",
+                                              "status": "UNAVAILABLE"}})
+
+
+class FlakyGemini(FakeGemini):
+    """Raises the scripted exceptions first, then replays responses."""
+
+    def _generate(self, *, model, contents, config):
+        self.calls.append({"model": model, "contents": list(contents), "config": config})
+        item = next(self.responses)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _agent(fake, **kw):
+    sleeps = []
+    agent = GeminiDataAgent(DB, client=fake, model="main", fallback_model="lite", max_attempts=3,
+                            sleep=sleeps.append, **kw)
+    return agent, sleeps
+
+
+def test_gemini_retries_busy_errors_with_backoff():
+    fake = FlakyGemini([_busy(), _busy(), _gemini_resp([gtypes.Part(text="59 customers.")])])
+    agent, sleeps = _agent(fake)
+    result = agent.ask("How many customers?")
+    assert result.answer == "59 customers." and result.model == "main"
+    assert [c["model"] for c in fake.calls] == ["main", "main", "main"]
+    assert len(sleeps) == 2 and sleeps[1] > sleeps[0]  # exponential backoff
+
+
+def test_gemini_falls_back_to_lighter_model_and_stays_on_it():
+    fake = FlakyGemini([
+        _busy(), _busy(), _busy(),
+        _gemini_resp([_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM Customer", "purpose": "count"}, "c1")]),
+        _gemini_resp([gtypes.Part(text="59 customers.")]),
+    ])
+    steps = []
+    agent, _ = _agent(fake)
+    result = agent.ask("How many customers?", on_step=lambda k, d: steps.append(k))
+    assert result.answer == "59 customers." and result.model == "lite"
+    assert [c["model"] for c in fake.calls] == ["main"] * 3 + ["lite", "lite"]
+    assert "fallback" in steps and steps.count("retry") == 2
+    # The next question tries the main model again.
+    fake.responses = iter([_gemini_resp([gtypes.Part(text="ok")])])
+    assert agent.ask("Again?").model == "main"
+
+
+def test_gemini_gives_up_and_keeps_history_clean():
+    fake = FlakyGemini([_gemini_resp([gtypes.Part(text="first answer")])] + [_busy()] * 6)
+    agent, _ = _agent(fake)
+    agent.ask("First question")
+    with pytest.raises(gerrors.ServerError):
+        agent.ask("Second question")
+    assert [c.role for c in agent.contents] == ["user", "model"]  # failed question removed
+    assert len(fake.calls) == 7
+
+
+def test_gemini_does_not_retry_bad_requests():
+    bad_key = gerrors.ClientError(400, {"error": {"code": 400, "message": "API key not valid.",
+                                                  "status": "INVALID_ARGUMENT"}})
+    fake = FlakyGemini([bad_key])
+    agent, sleeps = _agent(fake)
+    with pytest.raises(gerrors.ClientError):
+        agent.ask("Hi")
+    assert len(fake.calls) == 1 and not sleeps
+
+
+def test_fallback_can_be_turned_off(monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "none")
+    assert GeminiDataAgent(DB, client=FakeGemini([])).fallback_model is None
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL")
+    assert GeminiDataAgent(DB, client=FakeGemini([])).fallback_model == "gemini-3.5-flash-lite"
+
+
+def test_friendly_error_messages():
+    assert "busy" in friendly_error(_busy())
+    limit = gerrors.ClientError(429, {"error": {"code": 429, "message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}})
+    assert "limit" in friendly_error(limit)
+    key = gerrors.ClientError(400, {"error": {"code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT"}})
+    assert "key" in friendly_error(key)
+    assert "went wrong" in friendly_error(ValueError("boom"))

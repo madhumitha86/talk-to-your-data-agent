@@ -24,6 +24,7 @@ class AgentResult:
     queries: list[QueryRecord] = field(default_factory=list)
     charts: list[ChartSpec] = field(default_factory=list)
     stop_reason: str = ""
+    model: str = ""  # the model that produced the answer (can differ if a fallback was used)
     turns: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -58,7 +59,7 @@ class DataAgent:
     def ask(self, question: str, on_step: Callable[[str, dict], None] | None = None) -> AgentResult:
         """Answer one question. `on_step(kind, data)` is called as the agent works, for live UI updates."""
         executor = ToolExecutor(self.db)
-        result = AgentResult(answer="")
+        result = AgentResult(answer="", model=self.model)
         self.messages.append({"role": "user", "content": question})
 
         for turn in range(1, self.max_turns + 1):
